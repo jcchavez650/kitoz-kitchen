@@ -2,6 +2,8 @@
    KITOZ BURGER — Admin / reporting
    Revenue and order reporting for owners/managers. Requires an admin role.
    ========================================================================== */
+import { dayStart, pickupOf, seqNumbers } from "./orders.js?v=1";
+
 let PocketBase = window.__PB_MOCK__;
 if (!PocketBase) {
   PocketBase = (await import("https://cdn.jsdelivr.net/npm/pocketbase@0.21.5/dist/pocketbase.es.mjs")).default;
@@ -31,16 +33,8 @@ $("#logout").addEventListener("click", () => { pb.authStore.clear(); showApp(fal
 $("#refresh").addEventListener("click", loadReport);
 
 /* ---- Helpers ----------------------------------------------------------- */
-const dayStart = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
 const baseName = (n) => String(n || "").split(/ — | \(/)[0].trim();
 
-// Daily-reset sequential order numbers (#1, #2, … per day)
-function seqNumbers(orders) {
-  const sorted = [...orders].sort((a, b) => new Date(a.created) - new Date(b.created));
-  const perDay = {}, map = {};
-  sorted.forEach((o) => { const k = new Date(o.created).toDateString(); perDay[k] = (perDay[k] || 0) + 1; map[o.id] = perDay[k]; });
-  return map;
-}
 let allOrders = [], adminSeq = {};
 
 /* ---- Report ------------------------------------------------------------ */
@@ -99,10 +93,10 @@ function renderWeekday(orders) {
 /* ---- CSV export -------------------------------------------------------- */
 function csvCell(v) { v = String(v == null ? "" : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
 function exportCSV() {
-  const rows = [["Order#", "Date", "Customer", "Phone", "Items", "Total", "Status"]];
+  const rows = [["Order#", "Date", "Customer", "Phone", "Items", "Total", "Status", "Pickup"]];
   allOrders.forEach((o) => {
     const items = (Array.isArray(o.items) ? o.items : []).map((i) => `${i.qty || 1}x ${i.name}`).join("; ");
-    rows.push([adminSeq[o.id] || "", new Date(o.created).toLocaleString(), o.customer_name || "", o.customer_phone || "", items, (o.total || 0).toFixed(2), o.status]);
+    rows.push([adminSeq[o.id] || "", new Date(o.created).toLocaleString(), o.customer_name || "", o.customer_phone || "", items, (o.total || 0).toFixed(2), o.status, pickupOf(o) ? pickupOf(o).toLocaleString() : ""]);
   });
   const csv = rows.map((r) => r.map(csvCell).join(",")).join("\n");
   const a = document.createElement("a");

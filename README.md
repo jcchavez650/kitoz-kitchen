@@ -52,6 +52,9 @@ Now every order placed on the site is saved here **and** still opens WhatsApp
 
 ## 4. Open the kitchen screen
 
+Orders for a later day wait under **Coming up** and move onto the board on the
+morning of that day. Order numbers start at #1 for each pickup day.
+
 Go to **`https://YOUR-URL/`** on a tablet/phone in the kitchen, sign in with the
 staff account, and orders appear live with a sound alert. Buttons move each
 order **Start → Ready → Complete**; the top bar shows today's order count and

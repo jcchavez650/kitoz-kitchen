@@ -4,6 +4,8 @@
    and lets staff move them New → Preparing → Ready → Done.
    ========================================================================== */
 
+import { dayStart, isAsap, pickupOf, dueDay, seqNumbers } from "./orders.js?v=1";
+
 // PocketBase SDK (real from CDN, or a mock injected for local testing)
 let PocketBase = window.__PB_MOCK__;
 if (!PocketBase) {
@@ -61,9 +63,9 @@ async function openHistory() {
   $("#histPanel").classList.add("open");
   $("#histBody").innerHTML = `<p class="hist-empty">Loading…</p>`;
   try {
-    const res = await pb.collection("orders").getList(1, 100, { sort: "-created" });
-    const items = res.items || [];
-    const hmap = seqNumbers(items);
+    const res = await pb.collection("orders").getList(1, 200, { sort: "-created" });
+    const hmap = seqNumbers(res.items || []);          // number from further back than we list
+    const items = (res.items || []).slice(0, 100);
     $("#histBody").innerHTML = items.length
       ? items.map((o) => {
           const its = Array.isArray(o.items) ? o.items : [];
@@ -91,7 +93,8 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeHisto
 /* ---- Rendering --------------------------------------------------------- */
 function timeAgo(iso) {
   const mins = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
-  return mins < 1 ? "just now" : mins + "m ago";
+  if (mins >= 1440) return Math.floor(mins / 1440) + "d ago";
+  return mins < 1 ? "just now" : mins < 60 ? mins + "m ago" : Math.floor(mins / 60) + "h ago";
 }
 function itemLine(it) {
   const name = esc(it.name || "");
@@ -100,69 +103,88 @@ function itemLine(it) {
   const mod = m ? m[2].replace(/^ /, "") : "";
   return `<li><span class="q">${it.qty || 1}×</span> ${base}${mod ? `<span class="mod">${mod}</span>` : ""}</li>`;
 }
-function cardHTML(o) {
+const clock = (d) => d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+// The pickup time has its own line on the card, so don't repeat it in the note
+const noteOf = (o) => (pickupOf(o) ? String(o.notes || "").replace(/^(?:Pickup|Recoger): .*?(?:[AP]M|[ap]\.\s?m\.)\.?\s*/, "") : o.notes);
+function cardHTML(o, isNew, later) {
+  const pick = pickupOf(o), note = noteOf(o);
   const items = Array.isArray(o.items) ? o.items : [];
   const phone = o.customer_phone ? `· <a href="tel:${esc(o.customer_phone)}">${esc(o.customer_phone)}</a>` : "";
   return `
-    <div class="card s-${o.status} flash" data-id="${o.id}">
+    <div class="card s-${o.status}${isNew ? " flash" : ""}" data-id="${o.id}">
       <div class="card-head">
         <span class="ticket">${ticketOf(o)}</span>
         <span class="ago" data-created="${o.created}">${timeAgo(o.created)}</span>
       </div>
+      ${pick ? `<div class="when">Pickup ${clock(pick)}</div>` : isAsap(o) ? `<div class="when">As soon as possible</div>` : ""}
       <div class="cust">${esc(o.customer_name || "Guest")} ${phone}</div>
       <ul class="items">${items.map(itemLine).join("")}</ul>
-      ${o.notes ? `<p class="note">📝 ${esc(o.notes)}</p>` : ""}
+      ${note ? `<p class="note">📝 ${esc(note)}</p>` : ""}
       <div class="card-foot">
         <span class="total">${money(o.total)}</span>
         <div class="acts">
           ${o.status !== "new" ? `<button class="btn undo" data-back="${o.id}">↩</button>` : ""}
-          <button class="btn ${o.status === "ready" ? "done" : ""}" data-next="${o.id}" data-status="${o.status}">${NEXT_LABEL[o.status]}</button>
+          <button class="btn ${later ? "ghost" : o.status === "ready" ? "done" : ""}" data-next="${o.id}" data-status="${o.status}">${later ? "Start early" : NEXT_LABEL[o.status]}</button>
         </div>
       </div>
     </div>`;
 }
-function render(orders) {
-  ["new", "preparing", "ready"].forEach((s) => ($("#col-" + s).innerHTML = ""));
-  const active = orders.filter((o) => o.status !== "done").sort((a, b) => new Date(a.created) - new Date(b.created));
-  active.forEach((o) => { const col = $("#col-" + o.status); if (col) col.insertAdjacentHTML("beforeend", cardHTML(o)); });
+const wanted = (o) => pickupOf(o) || new Date(o.created);   // no pickup time: they've been waiting since they ordered
+const dayLabel = (d) => d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
+
+/** Today's orders go on the board; orders for another day wait under "Coming up". */
+function render(active, fresh) {
+  const today = dayStart(Date.now()).getTime();
+  const sorted = [...active].sort((a, b) => wanted(a) - wanted(b));
+  // Once started, an order is on the board whatever day it is for
+  const later = sorted.filter((o) => o.status === "new" && dueDay(o).getTime() > today);
+  const board = sorted.filter((o) => !later.includes(o));
   ["new", "preparing", "ready"].forEach((s) => {
-    $("#count-" + s).textContent = active.filter((o) => o.status === s).length;
+    const list = board.filter((o) => o.status === s);
+    $("#col-" + s).innerHTML = list.map((o) => cardHTML(o, fresh.has(o.id))).join("");
+    $("#count-" + s).textContent = list.length;
   });
+  const days = {}; later.forEach((o) => { const k = dueDay(o).getTime(); (days[k] = days[k] || []).push(o); });
+  $("#later").hidden = !later.length;
+  $("#count-later").textContent = later.length;
+  $("#laterDays").innerHTML = Object.keys(days).sort((a, b) => a - b).map((k) => `
+    <h3>${dayLabel(new Date(+k))}</h3>
+    <div class="later-cards">${days[k].map((o) => cardHTML(o, fresh.has(o.id), true)).join("")}</div>`).join("");
   $("#empty").hidden = active.length > 0;
-  // strip the one-shot flash class after it plays
-  setTimeout(() => document.querySelectorAll(".card.flash").forEach((c) => c.classList.remove("flash")), 1100);
 }
 
-/* ---- Sequential daily order numbers ------------------------------------ */
-// Numbers reset each day: the 1st order of the day is #1, then #2, ...
-function seqNumbers(orders) {
-  const sorted = [...orders].sort((a, b) => new Date(a.created) - new Date(b.created));
-  const perDay = {}, map = {};
-  sorted.forEach((o) => { const k = new Date(o.created).toDateString(); perDay[k] = (perDay[k] || 0) + 1; map[o.id] = perDay[k]; });
-  return map;
-}
 let seqMap = {};
 function ticketOf(o) { return "#" + (seqMap[o.id] != null ? seqMap[o.id] : esc(o.id).slice(-4).toUpperCase()); }
 
-/* ---- Data -------------------------------------------------------------- */
-let knownIds = null;
-async function refresh() {
-  const start = new Date(); start.setHours(0, 0, 0, 0);
-  const iso = start.toISOString().replace("T", " ");
-  try {
-    const today = await pb.collection("orders").getFullList({ filter: `created >= "${iso}"`, sort: "created" });
-    setConn(true);
-    seqMap = seqNumbers(today);
-    $("#statCount").textContent = today.length;
-    const active = today.filter((o) => o.status !== "done");
-    // Ding when a genuinely new order appears (works via realtime OR polling)
-    if (knownIds) {
-      const fresh = active.filter((o) => o.status === "new" && !knownIds.has(o.id));
-      if (fresh.length) ding();
-    }
-    knownIds = new Set(active.map((o) => o.id));
-    render(active);
-  } catch (e) { setConn(false); }
+/* ---- Data --------------------------------------------------------------
+   Orders can come in days ahead, so we look back further than today. The full
+   list is loaded once and then every few minutes; in between we only ask for
+   what changed, which keeps the 8-second check light.                        */
+const LOOK_BACK_DAYS = 45, FULL_EVERY = 5 * 60000;
+const stamp = (ms) => new Date(ms).toISOString().replace("T", " ");
+let cache = new Map(), lastFull = 0, knownIds = null, shown = "";
+
+async function pull(full) {
+  const list = (filter) => pb.collection("orders").getFullList({ filter, sort: "created" });
+  const newest = Math.max(0, ...[...cache.values()].map((o) => new Date(o.updated || 0).getTime() || 0));
+  if (!full && newest && Date.now() - lastFull < FULL_EVERY) {
+    try { (await list(`updated >= "${stamp(newest - 10000)}"`)).forEach((o) => cache.set(o.id, o)); return; } catch (e) { /* load everything instead */ }
+  }
+  const all = await list(`created >= "${stamp(dayStart(Date.now()).getTime() - LOOK_BACK_DAYS * 864e5)}"`);
+  cache = new Map(all.map((o) => [o.id, o])); lastFull = Date.now();
+}
+async function refresh(full) {
+  try { await pull(full === true); setConn(true); } catch (e) { setConn(false); return; }
+  const today = dayStart(Date.now()).getTime(), all = [...cache.values()];
+  seqMap = seqNumbers(all);
+  $("#statCount").textContent = all.filter((o) => dueDay(o).getTime() === today).length;
+  const active = all.filter((o) => o.status !== "done" && dueDay(o).getTime() >= today);
+  // Ding when a genuinely new order appears (works via realtime OR polling)
+  const fresh = new Set(knownIds ? active.filter((o) => o.status === "new" && !knownIds.has(o.id)).map((o) => o.id) : []);
+  if (fresh.size) ding();
+  knownIds = new Set(all.map((o) => o.id));
+  // Redraw only when something changed, so a button never moves under a finger
+  const now = today + JSON.stringify(active); if (now !== shown) { shown = now; render(active, fresh); }
 }
 function setConn(ok) {
   $("#conn").classList.toggle("down", !ok);
@@ -177,7 +199,7 @@ document.addEventListener("click", async (e) => {
     const id = next.getAttribute("data-next");
     const status = NEXT[next.getAttribute("data-status")];
     next.disabled = true;
-    try { await pb.collection("orders").update(id, { status }); } catch (err) { next.disabled = false; }
+    try { await pb.collection("orders").update(id, { status }); scheduleRefresh(); } catch (err) { next.disabled = false; }
     return;
   }
   if (back) {
@@ -185,7 +207,7 @@ document.addEventListener("click", async (e) => {
     const card = back.closest(".card");
     const cur = card.className.match(/s-(\w+)/)[1];
     const prev = { preparing: "new", ready: "preparing" }[cur] || "new";
-    try { await pb.collection("orders").update(id, { status: prev }); } catch (err) {}
+    try { await pb.collection("orders").update(id, { status: prev }); scheduleRefresh(); } catch (err) {}
   }
 });
 
@@ -201,10 +223,10 @@ async function start() {
   await refresh();
   // Realtime push (instant) — best effort; some hosts drop SSE over HTTP/2
   try {
-    await pb.collection("orders").subscribe("*", () => scheduleRefresh());
+    await pb.collection("orders").subscribe("*", (e) => { if (e && e.action === "delete") lastFull = 0; scheduleRefresh(); });
   } catch (e) { setConn(false); }
   // Polling fallback so the board stays live even if realtime SSE fails
-  setInterval(refresh, 8000);
+  setInterval(() => refresh(), 8000);
   // keep "Xm ago" labels fresh
   setInterval(() => document.querySelectorAll(".ago").forEach((el) => (el.textContent = timeAgo(el.getAttribute("data-created")))), 30000);
 }

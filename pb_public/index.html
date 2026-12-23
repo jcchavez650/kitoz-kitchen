@@ -6,7 +6,7 @@
   <title>Kitoz Burger — Kitchen</title>
   <meta name="theme-color" content="#0c0c0e" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-  <link rel="stylesheet" href="app.css?v=3" />
+  <link rel="stylesheet" href="app.css?v=4" />
 </head>
 <body>
 
@@ -53,6 +53,11 @@
       </section>
     </main>
 
+    <section class="later" id="later" hidden>
+      <h2>🗓️ Coming up <span class="count" id="count-later">0</span></h2>
+      <div id="laterDays"></div>
+    </section>
+
     <div class="empty" id="empty" hidden>No active orders. New orders appear here automatically. 🍔</div>
   </div>
 
@@ -66,6 +71,6 @@
     <div class="hist-body" id="histBody"></div>
   </aside>
 
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=4"></script>
 </body>
 </html>
