@@ -2,47 +2,41 @@
    KITOZ BURGER — Admin / reporting
    Revenue and order reporting for owners/managers. Requires an admin role.
    ========================================================================== */
-import { dayStart, pickupOf, seqNumbers } from "./orders.js?v=1";
-
-let PocketBase = window.__PB_MOCK__;
-if (!PocketBase) {
-  PocketBase = (await import("https://cdn.jsdelivr.net/npm/pocketbase@0.21.5/dist/pocketbase.es.mjs")).default;
-}
-const pb = new PocketBase(window.location.origin);
-pb.autoCancellation(false);
+import { sb, signIn, signOut, signedIn, myRole, orders, changedSince, dayStart, esc, money } from "./db.js?v=5";
 
 const $ = (s) => document.querySelector(s);
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const money = (n) => "$" + Number(n || 0).toFixed(2);
 const money0 = (n) => "$" + Math.round(Number(n || 0)).toLocaleString();
 
 function showApp(on) { $("#app").hidden = !on; $("#login").hidden = on; }
-function isAdmin() { const m = pb.authStore.model; return m && (m.role === "admin" || m.role === "owner"); }
 
 /* ---- Auth -------------------------------------------------------------- */
 $("#loginForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const btn = $("#loginBtn"); btn.disabled = true; $("#loginErr").hidden = true;
-  try {
-    await pb.collection("users").authWithPassword($("#email").value.trim(), $("#password").value);
-    enter();
-  } catch (err) { $("#loginErr").textContent = "Wrong email or password."; $("#loginErr").hidden = false; }
-  finally { btn.disabled = false; }
+  const btn = $("#loginBtn"), err = $("#loginErr"); btn.disabled = true; err.hidden = true;
+  const problem = await signIn($("#email").value.trim(), $("#password").value);
+  btn.disabled = false;
+  if (problem) { err.textContent = problem; err.hidden = false; } else enter();
 });
-$("#logout").addEventListener("click", () => { pb.authStore.clear(); showApp(false); });
+$("#logout").addEventListener("click", signOut);
+sb.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") { clearInterval(timer); held.clear(); showApp(false); } });
 $("#refresh").addEventListener("click", loadReport);
 
 /* ---- Helpers ----------------------------------------------------------- */
 const baseName = (n) => String(n || "").split(/ — | \(/)[0].trim();
 
-let allOrders = [], adminSeq = {};
+let allOrders = [], timer = 0;
+const held = new Map();
 
 /* ---- Report ------------------------------------------------------------ */
 async function loadReport() {
-  let orders = [];
-  try { orders = await pb.collection("orders").getFullList({ sort: "-created" }); }
-  catch (e) { return; }
-  allOrders = orders; adminSeq = seqNumbers(orders);
+  // Everything once, then only what changed since
+  try { (held.size ? await changedSince([...held.values()]) : await orders((q) => q.order("created"))).forEach((o) => held.set(o.id, o)); }
+  catch (e) { $("#refresh").textContent = "⚠ Offline, retry"; return; }
+  $("#refresh").textContent = "↻ Refresh";
+  report([...held.values()].sort((a, b) => Date.parse(b.created) - Date.parse(a.created)));
+}
+function report(orders) {
+  allOrders = orders;
 
   const now = Date.now();
   const t0 = dayStart(now).getTime();
@@ -91,12 +85,13 @@ function renderWeekday(orders) {
 }
 
 /* ---- CSV export -------------------------------------------------------- */
-function csvCell(v) { v = String(v == null ? "" : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+// A leading ' stops a spreadsheet from running text a customer typed as a formula
+function csvCell(v) { v = String(v == null ? "" : v).replace(/^(?=[=@\t]|[+-](?![\d\s(]))/, "'"); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
 function exportCSV() {
   const rows = [["Order#", "Date", "Customer", "Phone", "Items", "Total", "Status", "Pickup"]];
   allOrders.forEach((o) => {
-    const items = (Array.isArray(o.items) ? o.items : []).map((i) => `${i.qty || 1}x ${i.name}`).join("; ");
-    rows.push([adminSeq[o.id] || "", new Date(o.created).toLocaleString(), o.customer_name || "", o.customer_phone || "", items, (o.total || 0).toFixed(2), o.status, pickupOf(o) ? pickupOf(o).toLocaleString() : ""]);
+    const items = o.items.map((i) => `${i.qty}x ${i.name}`).join("; ");
+    rows.push([o.num, new Date(o.created).toLocaleString(), o.customer_name || "", o.customer_phone || "", items, (o.total || 0).toFixed(2), o.status, o.pickup ? new Date(o.pickup).toLocaleString() : ""]);
   });
   const csv = rows.map((r) => r.map(csvCell).join(",")).join("\n");
   const a = document.createElement("a");
@@ -125,11 +120,11 @@ function renderChart(orders) {
 }
 
 function renderTopItems(orders) {
-  const map = {};
-  orders.forEach((o) => (Array.isArray(o.items) ? o.items : []).forEach((it) => {
+  const map = Object.create(null);
+  orders.forEach((o) => o.items.forEach((it) => {
     const k = baseName(it.name); if (!k) return;
     map[k] = map[k] || { qty: 0, rev: 0 };
-    map[k].qty += it.qty || 1; map[k].rev += (it.qty || 1) * (it.price || 0);
+    map[k].qty += it.qty; map[k].rev += it.qty * it.price;
   }));
   const rows = Object.entries(map).sort((a, b) => b[1].rev - a[1].rev).slice(0, 10);
   $("#topItems").innerHTML = rows.length
@@ -140,21 +135,23 @@ function renderTopItems(orders) {
 function renderRecent(orders) {
   $("#recent").innerHTML = orders.length
     ? orders.map((o) => {
-        const n = Array.isArray(o.items) ? o.items.reduce((s, i) => s + (i.qty || 1), 0) : 0;
+        const n = o.items.reduce((s, i) => s + i.qty, 0);
         const t = new Date(o.created).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-        return `<tr><td class="num">#${adminSeq[o.id] || ""}</td><td>${t}</td><td>${esc(o.customer_name || "Guest")}</td><td class="num">${n}</td><td class="num">${money(o.total)}</td><td><span class="pill s-${o.status}">${o.status}</span></td></tr>`;
+        return `<tr><td class="num">#${o.num}</td><td>${t}</td><td>${esc(o.customer_name || "Guest")}</td><td class="num">${n}</td><td class="num">${money(o.total)}</td><td><span class="pill s-${o.status}">${o.status}</span></td></tr>`;
       }).join("")
     : `<tr><td colspan="6" style="color:var(--muted)">No orders yet.</td></tr>`;
 }
 
 /* ---- Enter ------------------------------------------------------------- */
-function enter() {
+async function enter() {
+  let role = "";
+  try { role = await myRole(); } catch (e) { $("#loginErr").textContent = "Can't connect. Check the internet and try again."; $("#loginErr").hidden = false; showApp(false); return; }
   showApp(true);
-  if (!isAdmin()) { $("#denied").hidden = false; $("#report").hidden = true; return; }
-  $("#denied").hidden = true; $("#report").hidden = false;
+  $("#denied").hidden = role === "admin"; $("#report").hidden = role !== "admin"; $("#exportBtn").hidden = $("#refresh").hidden = role !== "admin";
+  if (role !== "admin") return;
   loadReport();
-  setInterval(loadReport, 60000);
+  clearInterval(timer); timer = setInterval(loadReport, 60000);
 }
 
 /* ---- Boot -------------------------------------------------------------- */
-if (pb.authStore.isValid) enter(); else showApp(false);
+if (await signedIn()) enter(); else showApp(false);

@@ -1,61 +1,54 @@
-# Kitoz Burger — Kitchen Dashboard + Backend
+# Kitoz Burger: kitchen screen and reports
 
-A real-time kitchen order screen for Kitoz Burger, powered by **PocketBase**
-(database + realtime + auth + admin panel) — deployed on **Railway** from this
-repo. Your customer site sends orders here; staff work them New → Preparing →
-Ready → Done, live.
+Shows online orders as they come in. Staff move them New → Preparing → Ready → Done.
 
 ```
-Customer site (GitHub Pages) ──POST order──► PocketBase on Railway ◄──live──► Kitchen dashboard
+Customer site (GitHub Pages) ── order ──► Supabase ◄── live ──► Kitchen screen (GitHub Pages)
 ```
 
-- `Dockerfile` — builds/runs PocketBase on Railway
-- `pb_public/` — the kitchen dashboard (served at the site root)
-- `pb_schema.json` — the `orders` collection to import
+- **Kitchen:** https://jcchavez650.github.io/kitoz-kitchen/
+- **Reports (admin only):** https://jcchavez650.github.io/kitoz-kitchen/admin.html
 
----
+Tonight's orders are on the board, sorted by pickup time. Orders for a later night wait under
+**Coming up**. Ticket numbers start at #1 each night.
 
-## 1. Deploy on Railway (from GitHub)
+## Turning on the page (once)
 
-1. **Railway → New Project → Deploy from GitHub repo → `kitoz-kitchen`.**
-   Railway detects the `Dockerfile` and builds it.
-2. **Add a Volume** so orders survive restarts: the service → **Volumes → New Volume**, mount path **`/pb/pb_data`**.
-3. Service → **Settings → Networking → Generate Domain**. Copy the public URL
-   (e.g. `https://kitoz-kitchen-production.up.railway.app`).
+Repo **Settings → Pages → Build and deployment → Deploy from a branch → `main`, `/ (root)` → Save.**
+Every push to `main` then updates it within a few minutes.
 
-> Tip: set the latest PocketBase version — service → **Variables** → add
-> `PB_VERSION` = the newest from https://github.com/pocketbase/pocketbase/releases
+## Adding someone to the kitchen
 
-## 2. First-run setup (once)
+1. Supabase → the project → **Authentication → Users → Add user → Create new user**.
+   Enter an email and password and leave **Auto Confirm User** on.
+2. Approve that login: **SQL Editor**, with their email. Use `'admin'` instead of `'staff'` if they
+   should also see the reports.
 
-1. Open **`https://YOUR-URL/_/`** → create your **admin** account.
-2. **Create the orders collection:** Admin → **Settings → Import collections** →
-   paste the contents of `pb_schema.json` → Review → Import.
-   *(Or create it by hand: a `base` collection named `orders` with fields
-   `items` (json), `customer_name` (text), `customer_phone` (text),
-   `notes` (text), `total` (number), `status` (select: new, preparing, ready,
-   done). API rules: Create = public (empty), List/View/Update/Delete =
-   `@request.auth.id != ""`.)*
-3. **Create a staff login:** Admin → **Collections → users → New record** →
-   set an email + password. Staff use this to sign into the dashboard.
+   ```sql
+   insert into public.kz_staff (user_id, role)
+   select id, 'staff' from auth.users where email = 'person@example.com';
+   ```
 
-## 3. Connect your customer site
+A login that isn't approved can't see any orders. To remove someone:
 
-In the Kitoz Burger site's `js/data.js`, set:
-
-```js
-ordersApi: "https://YOUR-URL"   // your Railway PocketBase URL
+```sql
+delete from public.kz_staff where user_id = (select id from auth.users where email = 'person@example.com');
 ```
 
-Now every order placed on the site is saved here **and** still opens WhatsApp
-(hybrid). Leaving `ordersApi` empty = WhatsApp only (nothing breaks).
+Use a separate login for the kitchen tablet. The project is shared with other apps, so a personal
+login on a shared tablet would also open those.
 
-## 4. Open the kitchen screen
+## Files
 
-Orders for a later day wait under **Coming up** and move onto the board on the
-morning of that day. Order numbers start at #1 for each pickup day.
+| File | What it is |
+|---|---|
+| `index.html`, `app.js` | the kitchen screen |
+| `admin.html`, `admin.js` | the reports |
+| `db.js` | sign-in, reading and updating orders |
+| `app.css` | the look of both pages |
+| `supabase/orders.sql` | the tables and who may do what, already applied |
+| `vendor/supabase.js` | supabase-js 2.121.0, bundled so the screen doesn't depend on another site |
+| `Dockerfile` | only for getting old orders off Railway |
 
-Go to **`https://YOUR-URL/`** on a tablet/phone in the kitchen, sign in with the
-staff account, and orders appear live with a sound alert. Buttons move each
-order **Start → Ready → Complete**; the top bar shows today's order count and
-revenue.
+After changing a `.js` or `.css` file, raise its `?v=` number in the pages (and for `db.js`, in
+`app.js` and `admin.js`), so tablets don't keep the old copy.
